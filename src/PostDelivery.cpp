@@ -2,8 +2,8 @@
 
 #include "Order.h"
 
-double PostDelivery::getCost(const Order&) const {
-    return 200;
+Price PostDelivery::getCost(const Order&) const {
+    return Price(20000);
 }
 
 std::string PostDelivery::getEstimatedTime() const {
@@ -11,5 +11,5 @@ std::string PostDelivery::getEstimatedTime() const {
 }
 
 bool PostDelivery::isAvailable(const Order& order) const {
-    return order.getTotalWeight() <= 10;
+    return order.getTotalWeight().getGrams() <= 10000;
 }

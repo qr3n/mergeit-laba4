@@ -15,8 +15,6 @@ protected:
     IObservable(IObservable&&) = default;
     IObservable& operator=(const IObservable&) = default;
     IObservable& operator=(IObservable&&) = default;
-
-    virtual void notify(const OrderEvent& event) = 0;
 };
 
 #endif

@@ -1,14 +1,15 @@
 #include "Order.h"
 
 #include <algorithm>
-#include <cmath>
+#include <cstdio>
 #include <ostream>
 #include <stdexcept>
+#include <utility>
 
-Order::Order(int id, const std::string& customer, const std::string& region)
-    : id_(id), customer_(customer), region_(region) {
-    if (customer.empty() || region.empty()) {
-        throw std::invalid_argument("Customer and region are required");
+Order::Order(int id, const std::string& customer, const std::string& region, const std::string& warehouse)
+    : id_(id), customer_(customer), region_(region), warehouse_(warehouse) {
+    if (id <= 0 || customer.empty() || region.empty() || warehouse.empty()) {
+        throw std::invalid_argument("Order ID, customer, region and warehouse are required");
     }
 }
 
@@ -24,75 +25,100 @@ const std::string& Order::getRegion() const noexcept {
     return region_;
 }
 
+const std::string& Order::getWarehouse() const noexcept {
+    return warehouse_;
+}
+
+const std::string& Order::getDeliveryName() const noexcept {
+    return deliveryName_;
+}
+
+const std::vector<std::string>& Order::getPromotionNames() const noexcept {
+    return promotionNames_;
+}
+
+const Delivery* Order::getDelivery() const noexcept {
+    return delivery_.get();
+}
+
 OrderStatus Order::getStatus() const noexcept {
     return status_;
 }
 
-const std::vector<std::shared_ptr<const Product>>& Order::getItems() const noexcept {
+const std::vector<OrderLine>& Order::getItems() const noexcept {
     return items_;
 }
 
-double Order::getTotalWeight() const {
-    double weight = 0;
+Weight Order::getTotalWeight() const noexcept {
+    return weight_;
+}
+
+Price Order::getTotalPrice() const {
+    if (payment_) {
+        return payment_->amount;
+    }
+    if (quote_) {
+        return *quote_;
+    }
+    Price goods;
     for (const auto& item : items_) {
-        weight += item->getWeight();
+        goods = goods + item.getTotalPrice();
     }
-    return weight;
+    const Price shipping = delivery_ && !discounts_.freeDelivery ? delivery_->getCost(*this) : Price();
+    return (goods + shipping).percentage(100 - discounts_.percent);
 }
 
-double Order::getTotalPrice() const {
-    if (paidTotal_) {
-        return *paidTotal_;
+Price Order::getCashback() const {
+    if (payment_) {
+        return payment_->cashback;
     }
-    double goods = 0;
-    for (const auto& item : items_) {
-        goods += item->getTotalPrice();
-    }
-    const double shipping = delivery_ && !discounts_.freeDelivery ? delivery_->getCost(*this) : 0;
-    return std::round((goods + shipping) * (100 - discounts_.percent)) / 100;
+    return discounts_.cashbackRate == 0 ? Price() : getTotalPrice().percentage(discounts_.cashbackRate);
 }
 
-double Order::getCashback() const {
-    return discounts_.cashbackRate == 0 ? 0 : std::round(getTotalPrice() * discounts_.cashbackRate) / 100;
+const std::optional<Order::Payment>& Order::getPayment() const noexcept {
+    return payment_;
 }
 
-void Order::requirePending() const {
-    if (status_ != OrderStatus::Pending) {
-        throw std::logic_error("Only pending orders can be edited");
+void Order::requireEditable() const {
+    if (status_ != OrderStatus::Pending || quote_ || notifying_) {
+        throw std::logic_error("Only an unconfirmed order draft can be edited");
     }
 }
 
-void Order::addItem(const Product& product) {
-    requirePending();
-    for (const auto& item : items_) {
-        if (item->getId() == product.getId()) {
+void Order::addItem(OrderLine item) {
+    requireEditable();
+    for (const auto& existing : items_) {
+        if (existing.getId() == item.getId()) {
             throw std::invalid_argument("Duplicate product ID");
         }
     }
-    items_.push_back(std::make_shared<const Product>(product));
+    const auto newWeight = weight_ + item.getTotalWeight();
+    items_.push_back(std::move(item));
+    const auto previousWeight = std::exchange(weight_, newWeight);
     try {
         if (delivery_ && !delivery_->isAvailable(*this)) {
             throw std::domain_error("Item exceeds delivery limits");
         }
     } catch (...) {
+        weight_ = previousWeight;
         items_.pop_back();
         throw;
     }
 }
 
 void Order::removeItem(int productId) {
-    requirePending();
-    const auto item = std::find_if(items_.begin(), items_.end(), [productId](const auto& value) {
-        return value->getId() == productId;
-    });
+    requireEditable();
+    const auto item = std::find_if(items_.begin(), items_.end(),
+                                   [productId](const auto& value) { return value.getId() == productId; });
     if (item == items_.end()) {
         throw std::out_of_range("Unknown product");
     }
+    weight_ = Weight::fromGrams(weight_.getGrams() - item->getTotalWeight().getGrams());
     items_.erase(item);
 }
 
 void Order::setDelivery(std::shared_ptr<const Delivery> delivery) {
-    requirePending();
+    requireEditable();
     if (!delivery || !delivery->isAvailable(*this)) {
         throw std::domain_error("Delivery unavailable");
     }
@@ -100,12 +126,12 @@ void Order::setDelivery(std::shared_ptr<const Delivery> delivery) {
 }
 
 void Order::applyDiscount(const Discount& discount) {
-    requirePending();
+    requireEditable();
     discount.apply(*this);
 }
 
 void Order::setPercentDiscount(unsigned percent) {
-    requirePending();
+    requireEditable();
     if (percent > 100) {
         throw std::invalid_argument("Percentage exceeds 100");
     }
@@ -113,7 +139,7 @@ void Order::setPercentDiscount(unsigned percent) {
 }
 
 void Order::setCashbackRate(unsigned percent) {
-    requirePending();
+    requireEditable();
     if (percent > 100) {
         throw std::invalid_argument("Percentage exceeds 100");
     }
@@ -121,35 +147,47 @@ void Order::setCashbackRate(unsigned percent) {
 }
 
 void Order::waiveDeliveryFee() {
-    requirePending();
+    requireEditable();
     discounts_.freeDelivery = true;
 }
 
+void Order::confirmQuote(const std::string& deliveryName, std::vector<std::string> promotionNames) {
+    requireEditable();
+    deliveryName_ = deliveryName;
+    promotionNames_ = std::move(promotionNames);
+    quote_ = getTotalPrice();
+}
+
 void Order::setStatus(OrderStatus status) {
-    const bool valid =
-        (status_ == OrderStatus::Pending && (status == OrderStatus::Paid || status == OrderStatus::Cancelled)) ||
-        (status_ == OrderStatus::Paid && status == OrderStatus::Shipped) ||
-        (status_ == OrderStatus::Shipped && status == OrderStatus::Delivered);
-    if (status_ == OrderStatus::Pending && status == OrderStatus::Shipped) {
-        throw std::logic_error("Payment not confirmed");
+    if (notifying_) {
+        throw std::logic_error("Order observers cannot change its status during notification");
     }
-    if (!valid) {
-        throw std::logic_error(std::string("Cannot change order status from ") + toString(status_) +
-                               " to " + toString(status));
+    const bool valid = (status_ == OrderStatus::Pending &&
+                        (status == OrderStatus::Paid || status == OrderStatus::Cancelled)) ||
+                       (status_ == OrderStatus::Paid &&
+                        (status == OrderStatus::Shipped || status == OrderStatus::Cancelled)) ||
+                       (status_ == OrderStatus::Shipped && status == OrderStatus::Delivered);
+    if (!valid || (status == OrderStatus::Paid && items_.empty())) {
+        throw std::logic_error("Invalid order transition");
     }
-    if (status == OrderStatus::Paid && items_.empty()) {
-        throw std::logic_error("Cannot pay for an empty order");
+    if (status == OrderStatus::Shipped && (!delivery_ || !delivery_->isAvailable(*this))) {
+        throw std::domain_error("Delivery unavailable");
     }
-    if (status == OrderStatus::Paid) {
-        paidTotal_ = getTotalPrice();
-    }
+
+    const auto subscribers = observers_;
     const OrderEvent event{id_, status_, status, std::chrono::system_clock::now()};
+    if (status == OrderStatus::Paid) {
+        const auto amount = getTotalPrice();
+        const Payment receipt{amount, amount.percentage(discounts_.cashbackRate), event.timestamp};
+        validatePayment(subscribers, amount);
+        payment_ = receipt;
+    }
     status_ = status;
-    notify(event);
+    notify(subscribers, event);
 }
 
 void Order::subscribe(IObserver* observer) {
-    if (!observer) {
+    if (observer == nullptr) {
         throw std::invalid_argument("Missing observer");
     }
     if (std::find(observers_.begin(), observers_.end(), observer) == observers_.end()) {
@@ -164,13 +202,33 @@ void Order::unsubscribe(IObserver* observer) {
     }
 }
 
-void Order::notify(const OrderEvent& event) {
-    const auto subscribers = observers_;
+void Order::validatePayment(const std::vector<IObserver*>& subscribers, Price amount) {
+    notifying_ = true;
+    try {
+        for (const auto* const observer : subscribers) {
+            if (std::find(observers_.begin(), observers_.end(), observer) != observers_.end()) {
+                observer->validatePayment(amount);
+            }
+        }
+    } catch (...) {
+        notifying_ = false;
+        throw;
+    }
+    notifying_ = false;
+}
+
+void Order::notify(const std::vector<IObserver*>& subscribers, const OrderEvent& event) noexcept {
+    notifying_ = true;
     for (auto* const observer : subscribers) {
         if (std::find(observers_.begin(), observers_.end(), observer) != observers_.end()) {
-            observer->onOrderEvent(event);
+            try {
+                observer->onOrderEvent(event);
+            } catch (...) {
+                std::fputs("Order observer notification failed\n", stderr);
+            }
         }
     }
+    notifying_ = false;
 }
 
 Order& Order::operator+(const Discount& discount) {
@@ -178,8 +236,8 @@ Order& Order::operator+(const Discount& discount) {
     return *this;
 }
 
-Order& Order::operator+(const Product& product) {
-    addItem(product);
+Order& Order::operator+(OrderLine item) {
+    addItem(std::move(item));
     return *this;
 }
 
@@ -188,12 +246,12 @@ Order& Order::operator-(int productId) {
     return *this;
 }
 
-double Order::operator*(unsigned copies) const {
+Price Order::operator*(unsigned copies) const {
     return getTotalPrice() * copies;
 }
 
 std::ostream& operator<<(std::ostream& stream, const Order& order) {
-    return stream << '#' << order.getId() << ' ' << order.getCustomer() << ' '
-                  << toString(order.getStatus()) << " | " << order.getTotalWeight()
-                  << " kg | " << order.getTotalPrice() << " RUB";
+    return stream << '#' << order.getId() << ' ' << order.getCustomer() << " | "
+                  << toString(order.getStatus()) << " | " << order.getTotalWeight() << " kg | "
+                  << order.getTotalPrice() << " RUB";
 }

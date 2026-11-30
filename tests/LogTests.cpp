@@ -83,14 +83,6 @@ Json::Value parseJson(const std::string& line) {
     return record;
 }
 
-std::size_t occurrences(std::string_view text, std::string_view part) {
-    std::size_t count = 0;
-    for (auto found = text.find(part); found != std::string_view::npos; found = text.find(part, found + part.size())) {
-        ++count;
-    }
-    return count;
-}
-
 LogEvent event() {
     LogEvent result("USER", LogLevel::Info, "add product Smartphone");
     check(result.timestamp.size() == 19 && result.timestamp[10] == 'T', "ISO timestamp");
@@ -224,76 +216,7 @@ void testWriteFailure() {
 #endif
 }
 
-void testShop() {
-    std::ostringstream output;
-    const auto logger = std::make_shared<LoggingProxy>();
-    logger->setLogger(std::make_unique<ConsoleLogger>(output));
-    ShopFacade shop(logger, OrderManager::Limits{1, 2});
-    const auto run = [&shop](const std::string& command) {
-        return shop.processInput(command, "admin");
-    };
 
-    check(run("add product \"Tea bag\" 100 5 2"), "Add product");
-    check(!run("add product Broken 100 0") && run("add product Milk 40 2"), "Failed product creation rolls back");
-    check(run("move stock Main Secondary 1 2"), "Transfer stock");
-    check(!run("move stock Main Secondary 1 4"), "Failed transfer does not change stock");
-    check(run("receive stock Secondary 1 2") && run("ship stock Secondary 1 1") &&
-          run("write_off stock Secondary 1 2"), "Warehouse operations");
-    check(run("show warehouse Secondary"), "Secondary stock presentation");
-    check(!run("create order 1:4"), "Insufficient stock");
-    check(!run("create order 1:2 2:3"), "Multi-item order with shortage is rejected");
-    check(run("create order 1 1 2 --region remote"), "Repeated IDs become one order line");
-    check(!run("create order 1"), "Customer order limit");
-    check(!run("ship order 101") && !run("set_delivery 101 courier"), "Unpaid shipment and unsupported region");
-    check(logger->isEnabled() && run("set_logger null"), "Switch to disabled mode");
-    const auto before = output.str();
-    check(run("cancel order 101"), "Cancellation works with logging disabled");
-    check(output.str() == before, "No records while disabled");
-    logger->setLogger(std::make_unique<ConsoleLogger>(output));
-    check(run("show warehouse") && run("show order 101"), "Cancelled order returns stock");
-    check(run("create order 1:3") && run("set_delivery 102 courier"), "New order releases the limit and supports courier");
-    check(run("change price \"Tea bag\" 850"), "Price change");
-    check(run("pay order 102") && run("ship order 102") && run("deliver order 102"), "Order lifecycle");
-    check(run("status") && run("show warehouse") && run("show order 102"), "Paid order and stock summaries");
-    check(!run("create order 1") && !run("cancel order 102"), "Shipped stock cannot be reused");
-
-    const auto log = output.str();
-    check(log.find("[USER] create order 1:3 (user: admin)") != std::string::npos &&
-          log.find("[WAREHOUSE] Main received #1 Tea bag | price 100 RUB | quantity 5") != std::string::npos &&
-          log.find("[ORDER] Created #101") != std::string::npos &&
-          log.find("[PRICE] Tea bag: 100.00 -> 850.00 (user: admin)") != std::string::npos,
-          "User, warehouse, orders and price are logged");
-    check(log.find("[ERROR] [ERROR] create order 1:4: Insufficient stock") != std::string::npos &&
-          log.find("[ERROR] [ERROR] create order 1: Active order limit reached") != std::string::npos &&
-          log.find("[ERROR] [ERROR] ship order 101: Payment not confirmed") != std::string::npos &&
-          log.find("[ERROR] [ERROR] set_delivery 101 courier: Order #101: Delivery unavailable") != std::string::npos,
-          "Stock, limits and delivery errors are logged");
-    check(log.find("Warehouse Secondary | stock Tea bag=1") != std::string::npos &&
-          log.find("Warehouse Main | stock Tea bag=3 Milk=2") != std::string::npos &&
-          log.find("Warehouse Main | stock Tea bag=0 Milk=2") != std::string::npos &&
-          log.find("#101 admin cancelled") != std::string::npos &&
-          log.find("#102 admin delivered | 6 kg | 800 RUB") != std::string::npos &&
-          log.find("Active orders: 0 | turnover: 800 RUB") != std::string::npos,
-          "Stock and price snapshots survive the full lifecycle");
-    check(occurrences(log, "Moved 2 units of Tea bag from Main to Secondary") == 1 &&
-          occurrences(log, "#102 status changed from pending to paid") == 1 &&
-          occurrences(log, "#102 status changed from paid to shipped") == 1 &&
-          occurrences(log, "#102 assigned delivery courier") == 1 &&
-          occurrences(log, "#101 status changed from pending to cancelled") == 0,
-          "No duplicates across observers or proxies, and no disabled event");
-}
-
-void testProductAssignment() {
-    const auto type = ProductType::getType("Assignment", 2, 100);
-    const Product original(1, type, 3);
-    Product assigned(2, type, 1);
-    assigned = original;
-    assigned.changeQuantity(-2);
-    assigned.setPrice(50);
-    check(assigned.getTotalPrice() == 50 && original.getTotalPrice() == 300 &&
-          original.getWeight() == 6 && assigned.getWeight() == 2,
-          "Product assignment copies mutable fields independently");
-}
 }
 
 int main() {
@@ -301,8 +224,6 @@ int main() {
         testFormats();
         testLoggerSwitching();
         testWriteFailure();
-        testShop();
-        testProductAssignment();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

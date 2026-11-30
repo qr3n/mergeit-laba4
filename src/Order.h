@@ -4,7 +4,7 @@
 #include "Delivery.h"
 #include "Discount.h"
 #include "IObservable.h"
-#include "Product.h"
+#include "OrderLine.h"
 
 #include <iosfwd>
 #include <optional>
@@ -12,7 +12,16 @@
 
 class Order final : public IObservable {
 public:
-    Order(int id, const std::string& customer, const std::string& region = "local");
+    using TimePoint = std::chrono::system_clock::time_point;
+
+    struct Payment {
+        Price amount;
+        Price cashback;
+        TimePoint time;
+    };
+
+    Order(int id, const std::string& customer, const std::string& region = "local",
+          const std::string& warehouse = "main");
     ~Order() override = default;
     Order(Order&&) = delete;
     Order& operator=(Order&&) = delete;
@@ -22,13 +31,18 @@ public:
     [[nodiscard]] int getId() const noexcept;
     [[nodiscard]] const std::string& getCustomer() const noexcept;
     [[nodiscard]] const std::string& getRegion() const noexcept;
+    [[nodiscard]] const std::string& getWarehouse() const noexcept;
+    [[nodiscard]] const std::string& getDeliveryName() const noexcept;
+    [[nodiscard]] const std::vector<std::string>& getPromotionNames() const noexcept;
+    [[nodiscard]] const Delivery* getDelivery() const noexcept;
     [[nodiscard]] OrderStatus getStatus() const noexcept;
-    [[nodiscard]] const std::vector<std::shared_ptr<const Product>>& getItems() const noexcept;
-    [[nodiscard]] double getTotalWeight() const;
-    [[nodiscard]] double getTotalPrice() const;
-    [[nodiscard]] double getCashback() const;
+    [[nodiscard]] const std::vector<OrderLine>& getItems() const noexcept;
+    [[nodiscard]] Weight getTotalWeight() const noexcept;
+    [[nodiscard]] Price getTotalPrice() const;
+    [[nodiscard]] Price getCashback() const;
+    [[nodiscard]] const std::optional<Payment>& getPayment() const noexcept;
 
-    void addItem(const Product& product);
+    void addItem(OrderLine item);
     void removeItem(int productId);
     void applyDiscount(const Discount& discount);
     void setDelivery(std::shared_ptr<const Delivery> delivery);
@@ -41,19 +55,27 @@ public:
     void unsubscribe(IObserver* observer) override;
 
     Order& operator+(const Discount& discount);
-    Order& operator+(const Product& product);
+    Order& operator+(OrderLine item);
     Order& operator-(int productId);
-    [[nodiscard]] double operator*(unsigned copies) const;
+    [[nodiscard]] Price operator*(unsigned copies) const;
 
 private:
-    void requirePending() const;
-    void notify(const OrderEvent& event) override;
+    friend class OrderManager;
+
+    void confirmQuote(const std::string& deliveryName, std::vector<std::string> promotionNames);
+    void requireEditable() const;
+    void validatePayment(const std::vector<IObserver*>& subscribers, Price amount);
+    void notify(const std::vector<IObserver*>& subscribers, const OrderEvent& event) noexcept;
 
     int id_;
     std::string customer_;
     std::string region_;
+    std::string warehouse_;
+    std::string deliveryName_;
+    std::vector<std::string> promotionNames_;
     OrderStatus status_ = OrderStatus::Pending;
-    std::vector<std::shared_ptr<const Product>> items_;
+    std::vector<OrderLine> items_;
+    Weight weight_;
     std::shared_ptr<const Delivery> delivery_;
     std::vector<IObserver*> observers_;
     struct Discounts {
@@ -63,7 +85,9 @@ private:
     };
 
     Discounts discounts_;
-    std::optional<double> paidTotal_;
+    std::optional<Price> quote_;
+    std::optional<Payment> payment_;
+    bool notifying_ = false;
 };
 
 std::ostream& operator<<(std::ostream& stream, const Order& order);

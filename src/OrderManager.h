@@ -3,54 +3,63 @@
 
 #include "Order.h"
 
+#include <functional>
 #include <map>
 
 class ILogger;
 
 class OrderManager final : public IObserver {
 public:
-    using TimePoint = std::chrono::system_clock::time_point;
+    using TimePoint = Order::TimePoint;
 
     struct Limits {
         std::size_t perCustomer = 5;
         std::size_t total = 100;
     };
 
+    struct Options {
+        std::string region = "local";
+        std::string warehouse = "main";
+        std::string deliveryName;
+        std::shared_ptr<const Delivery> delivery;
+        std::vector<std::pair<std::string, std::reference_wrapper<const Discount>>> promotions;
+    };
+
     OrderManager() = default;
-    explicit OrderManager(Limits limits, ILogger* logger = nullptr, int firstOrderId = 1);
+    explicit OrderManager(Limits limits, ILogger* logger = nullptr);
     ~OrderManager() override = default;
     OrderManager(OrderManager&&) = delete;
     OrderManager& operator=(OrderManager&&) = delete;
     OrderManager(const OrderManager&) = delete;
     OrderManager& operator=(const OrderManager&) = delete;
 
-    Order& createOrder(const std::string& customer, const std::vector<Product>& items,
-                       const std::string& region = "local");
+    Order& createOrder(const std::string& customer, const std::vector<OrderLine>& items);
+    Order& createOrder(const std::string& customer, const std::vector<OrderLine>& items,
+                       const Options& options);
     void updateStatus(int orderId, OrderStatus status);
-    void cancelOrder(int orderId);
-    [[nodiscard]] Order& getOrder(int orderId);
-    [[nodiscard]] double getTurnover() const noexcept;
-    [[nodiscard]] double getTurnover(TimePoint from, TimePoint until) const;
-    [[nodiscard]] double getBonusBalance(const std::string& customer) const;
+    [[nodiscard]] const Order& getOrder(int id) const;
+    [[nodiscard]] const std::map<int, Order>& getOrders() const noexcept;
+    [[nodiscard]] Limits getLimits() const noexcept;
+    [[nodiscard]] Price getTurnover() const;
+    [[nodiscard]] Price getTurnover(TimePoint from, TimePoint until) const;
+    [[nodiscard]] Price getBonusBalance(const std::string& customer) const;
     [[nodiscard]] std::size_t getCustomerCount() const noexcept;
     [[nodiscard]] std::size_t getActiveCount() const noexcept;
+    [[nodiscard]] std::size_t getPaymentCount() const noexcept;
+    [[nodiscard]] std::size_t getRefundCount() const noexcept;
 
 private:
-    struct Account {
-        std::size_t active = 0;
-        double bonuses = 0;
-    };
-
-    void onOrderEvent(const OrderEvent& event) override;
+    void validatePayment(Price amount) const override;
+    void onOrderEvent(const OrderEvent& event) noexcept override;
+    [[nodiscard]] Order& findOrder(int id);
 
     Limits limits_;
     ILogger* logger_ = nullptr;
-    int firstOrderId_ = 1;
     std::size_t active_ = 0;
+    std::size_t payments_ = 0;
+    std::size_t refunds_ = 0;
     std::map<int, Order> orders_;
-    std::map<std::string, Account> customers_;
-    std::vector<std::pair<TimePoint, double>> payments_;
-    double turnover_ = 0;
+    std::map<std::string, std::size_t> customers_;
 };
 
 #endif

@@ -5,7 +5,7 @@
 
 class CourierDelivery final : public Delivery {
 public:
-    [[nodiscard]] double getCost(const Order& order) const override;
+    [[nodiscard]] Price getCost(const Order& order) const override;
     [[nodiscard]] std::string getEstimatedTime() const override;
     [[nodiscard]] bool isAvailable(const Order& order) const override;
 };

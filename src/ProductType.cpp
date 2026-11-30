@@ -1,42 +1,21 @@
 #include "ProductType.h"
 
-#include <cmath>
+#include <map>
 #include <stdexcept>
 
-ProductType::Catalog& ProductType::catalog() {
-    static Catalog types;
-    return types;
-}
+ProductType::ProductType(const std::string& category, Weight weight)
+    : category(category), unitWeight(weight) {}
 
-ProductType::ProductType(double weight, const std::string& category, double price)
-    : category(category), baseWeight(weight), basePrice(price) {}
-
-std::shared_ptr<const ProductType> ProductType::getType(const std::string& category) {
-    return catalog().at(category);
-}
-
-void ProductType::validate(const std::string& category, double weight, double price) {
-    if (category.empty() || !std::isfinite(weight) || weight < 0 ||
-        !std::isfinite(price) || price < 0) {
-        throw std::invalid_argument("Invalid product category");
+std::shared_ptr<const ProductType> ProductType::getType(const std::string& category, Weight weight) {
+    if (category.empty()) {
+        throw std::invalid_argument("Product category is required");
     }
-}
-
-std::shared_ptr<const ProductType> ProductType::create(const std::string& category,
-                                                       double weight, double price) {
-    validate(category, weight, price);
-    return std::shared_ptr<const ProductType>(new ProductType(weight, category, price));
-}
-
-std::shared_ptr<const ProductType> ProductType::getType(const std::string& category,
-                                                       double weight, double price) {
-    validate(category, weight, price);
-
-    auto& type = catalog()[category];
-    if (!type) {
-        type.reset(new ProductType(weight, category, price));
-    } else if (type->baseWeight != weight || type->basePrice != price) {
-        throw std::invalid_argument("Conflicting category definition");
+    static std::map<std::pair<std::string, std::int64_t>, std::shared_ptr<const ProductType>> types;
+    const auto key = std::make_pair(category, weight.getGrams());
+    const auto found = types.find(key);
+    if (found != types.end()) {
+        return found->second;
     }
-    return type;
+    const std::shared_ptr<const ProductType> type(new ProductType(category, weight));
+    return types.emplace(key, type).first->second;
 }

@@ -2,8 +2,8 @@
 
 #include "Order.h"
 
-double PickupDelivery::getCost(const Order&) const {
-    return 0;
+Price PickupDelivery::getCost(const Order&) const {
+    return Price();
 }
 
 std::string PickupDelivery::getEstimatedTime() const {

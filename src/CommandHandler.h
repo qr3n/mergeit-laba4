@@ -1,25 +1,33 @@
 #ifndef SHOP_COMMANDHANDLER_H
 #define SHOP_COMMANDHANDLER_H
 
-#include <functional>
-#include <memory>
+#include "Command.h"
+
 #include <string>
 #include <string_view>
-
-class CommandInput;
+#include <vector>
 
 class CommandHandler {
 public:
-    using Action = std::function<void(CommandInput&, const std::string& actor)>;
+    using Tokens = std::vector<std::string>;
 
-    CommandHandler(std::string_view verb, Action action, std::unique_ptr<CommandHandler> next);
+    struct Entry {
+        std::string_view verb;
+        std::string_view subject;
+        std::string_view syntax;
+        std::size_t minArgs;
+        std::size_t maxArgs;
+        std::function<CommandPtr(const Tokens&)> makeCommand;
+    };
 
-    void handle(std::string_view verb, CommandInput& input, const std::string& actor) const;
+    explicit CommandHandler(std::vector<Entry> entries, const CommandHandler* next = nullptr);
+
+    [[nodiscard]] CommandPtr handle(const Tokens& tokens) const;
+    void writeHelp(std::ostream& output) const;
 
 private:
-    std::string verb_;
-    Action action_;
-    std::unique_ptr<CommandHandler> next_;
+    std::vector<Entry> entries_;
+    const CommandHandler* next_;
 };
 
 #endif

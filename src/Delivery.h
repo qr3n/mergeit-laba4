@@ -1,6 +1,8 @@
 #ifndef ORDERS_DELIVERY_H
 #define ORDERS_DELIVERY_H
 
+#include "Price.h"
+
 #include <memory>
 #include <string>
 
@@ -9,7 +11,7 @@ class Order;
 class Delivery {
 public:
     virtual ~Delivery() = default;
-    [[nodiscard]] virtual double getCost(const Order& order) const = 0;
+    [[nodiscard]] virtual Price getCost(const Order& order) const = 0;
     [[nodiscard]] virtual std::string getEstimatedTime() const = 0;
     [[nodiscard]] virtual bool isAvailable(const Order& order) const = 0;
 

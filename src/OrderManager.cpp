@@ -5,32 +5,41 @@
 #include <limits>
 #include <stdexcept>
 
-OrderManager::OrderManager(Limits limits, ILogger* const logger, int firstOrderId)
-    : limits_(limits), logger_(logger), firstOrderId_(firstOrderId) {
-    if (firstOrderId <= 0) {
-        throw std::invalid_argument("Invalid first order ID");
-    }
+OrderManager::OrderManager(Limits limits, ILogger* const logger) : limits_(limits), logger_(logger) {}
+
+Order& OrderManager::createOrder(const std::string& customer, const std::vector<OrderLine>& items) {
+    return createOrder(customer, items, Options{});
 }
 
-Order& OrderManager::createOrder(const std::string& customer, const std::vector<Product>& items,
-                                 const std::string& region) {
+Order& OrderManager::createOrder(const std::string& customer, const std::vector<OrderLine>& items,
+                                 const Options& options) {
     const auto account = customers_.find(customer);
     if (active_ >= limits_.total || limits_.perCustomer == 0 ||
-        (account != customers_.end() && account->second.active >= limits_.perCustomer)) {
+        (account != customers_.end() && account->second >= limits_.perCustomer)) {
         throw std::domain_error("Active order limit reached");
     }
-    if (orders_.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() - firstOrderId_)) {
+    if (orders_.size() >= std::numeric_limits<int>::max()) {
         throw std::overflow_error("Order IDs exhausted");
     }
 
-    const int id = firstOrderId_ + static_cast<int>(orders_.size());
-    auto& order = orders_.try_emplace(id, id, customer, region).first->second;
+    const int id = static_cast<int>(orders_.size()) + 1;
+    auto& order = orders_.try_emplace(id, id, customer, options.region, options.warehouse).first->second;
     try {
         for (const auto& item : items) {
             order.addItem(item);
         }
+        std::vector<std::string> names;
+        names.reserve(options.promotions.size());
+        for (const auto& [name, promotion] : options.promotions) {
+            order.applyDiscount(promotion.get());
+            names.push_back(name);
+        }
+        if (options.delivery) {
+            order.setDelivery(options.delivery);
+            order.confirmQuote(options.deliveryName, std::move(names));
+        }
         order.subscribe(this);
-        ++customers_[customer].active;
+        ++customers_[customer];
     } catch (...) {
         orders_.erase(id);
         throw;
@@ -41,57 +50,79 @@ Order& OrderManager::createOrder(const std::string& customer, const std::vector<
 }
 
 void OrderManager::updateStatus(int orderId, OrderStatus status) {
-    getOrder(orderId).setStatus(status);
+    findOrder(orderId).setStatus(status);
 }
 
-void OrderManager::cancelOrder(int orderId) {
-    updateStatus(orderId, OrderStatus::Cancelled);
+Order& OrderManager::findOrder(int id) {
+    return const_cast<Order&>(getOrder(id));
 }
 
-Order& OrderManager::getOrder(int orderId) {
-    const auto found = orders_.find(orderId);
-    if (found == orders_.end()) {
-        throw std::out_of_range("Unknown order #" + std::to_string(orderId));
+const Order& OrderManager::getOrder(int id) const {
+    const auto order = orders_.find(id);
+    if (order == orders_.end()) {
+        throw std::out_of_range("Unknown order ID " + std::to_string(id));
     }
-    return found->second;
+    return order->second;
 }
 
-void OrderManager::onOrderEvent(const OrderEvent& event) {
-    const auto& order = orders_.at(event.orderId);
-    auto& account = customers_.at(order.getCustomer());
+const std::map<int, Order>& OrderManager::getOrders() const noexcept {
+    return orders_;
+}
+
+OrderManager::Limits OrderManager::getLimits() const noexcept {
+    return limits_;
+}
+
+void OrderManager::validatePayment(Price amount) const {
+    static_cast<void>(getTurnover() + amount);
+}
+
+void OrderManager::onOrderEvent(const OrderEvent& event) noexcept {
     if (event.newStatus == OrderStatus::Paid) {
-        const double amount = order.getTotalPrice();
-        payments_.emplace_back(event.timestamp, amount);
-        turnover_ += amount;
-        account.bonuses += order.getCashback();
+        ++payments_;
+    }
+    if (event.newStatus == OrderStatus::Cancelled && event.oldStatus == OrderStatus::Paid) {
+        ++refunds_;
     }
     if (event.newStatus == OrderStatus::Cancelled || event.newStatus == OrderStatus::Delivered) {
-        --account.active;
+        --customers_.find(orders_.find(event.orderId)->second.getCustomer())->second;
         --active_;
     }
     recordLog(logger_, LogLevel::Info, "ORDER", '#', event.orderId, " status changed from ",
               toString(event.oldStatus), " to ", toString(event.newStatus));
 }
 
-double OrderManager::getTurnover() const noexcept {
-    return turnover_;
+Price OrderManager::getTurnover() const {
+    return getTurnover(TimePoint::min(), TimePoint::max());
 }
 
-double OrderManager::getTurnover(TimePoint from, TimePoint until) const {
+Price OrderManager::getTurnover(TimePoint from, TimePoint until) const {
     if (from > until) {
         throw std::invalid_argument("Invalid reporting period");
     }
-    double total = 0;
-    for (const auto& [time, amount] : payments_) {
-        if (from <= time && time < until) {
-            total += amount;
+    Price total;
+    for (const auto& [id, order] : orders_) {
+        const auto& payment = order.getPayment();
+        if (payment && order.getStatus() != OrderStatus::Cancelled && from <= payment->time &&
+            payment->time < until) {
+            total = total + payment->amount;
         }
     }
     return total;
 }
 
-double OrderManager::getBonusBalance(const std::string& customer) const {
-    return customers_.at(customer).bonuses;
+Price OrderManager::getBonusBalance(const std::string& customer) const {
+    if (customers_.count(customer) == 0) {
+        throw std::out_of_range("Unknown customer " + customer);
+    }
+    Price balance;
+    for (const auto& [id, order] : orders_) {
+        const auto& payment = order.getPayment();
+        if (payment && order.getStatus() != OrderStatus::Cancelled && order.getCustomer() == customer) {
+            balance = balance + payment->cashback;
+        }
+    }
+    return balance;
 }
 
 std::size_t OrderManager::getCustomerCount() const noexcept {
@@ -100,4 +131,12 @@ std::size_t OrderManager::getCustomerCount() const noexcept {
 
 std::size_t OrderManager::getActiveCount() const noexcept {
     return active_;
+}
+
+std::size_t OrderManager::getPaymentCount() const noexcept {
+    return payments_;
+}
+
+std::size_t OrderManager::getRefundCount() const noexcept {
+    return refunds_;
 }

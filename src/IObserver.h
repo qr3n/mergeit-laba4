@@ -2,10 +2,12 @@
 #define ORDERS_IOBSERVER_H
 
 #include "OrderEvent.h"
+#include "Price.h"
 
 class IObserver {
 public:
     virtual ~IObserver() = default;
+    virtual void validatePayment(Price) const {}
     virtual void onOrderEvent(const OrderEvent& event) = 0;
 
 protected:
